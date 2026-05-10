@@ -1,0 +1,6 @@
+flask>=3.0
+ultralytics>=8.0
+opencv-python-headless>=4.8
+pillow>=10.0
+gunicorn>=21.0
+pyopenssl>=23.0

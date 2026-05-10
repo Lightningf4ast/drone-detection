@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <meta name="description" content="AI-powered drone detection using YOLOv8">
+    <title>SkyWatch AI — Drone Detection System</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet">
+    <link rel="stylesheet" href="/static/css/style.css">
+</head>
+<body>
+    <div class="bg-glow bg-glow-1"></div>
+    <div class="bg-glow bg-glow-2"></div>
+
+    <header class="header">
+        <div class="header-inner">
+            <div class="logo">
+                <div class="logo-icon">&#9678;</div>
+                <div class="logo-text">
+                    <h1>SkyWatch<span class="accent">AI</span></h1>
+                    <p class="tagline">Drone Detection System</p>
+                </div>
+            </div>
+            <div class="header-status"><div class="status-dot"></div><span>YOLO11s Ready</span></div>
+        </div>
+    </header>
+
+    <main class="main">
+        <div class="tabs" id="modeTabs">
+            <button class="tab active" data-mode="image" id="tab-image">&#128247; Image Upload</button>
+            <button class="tab" data-mode="video" id="tab-video">&#127909; Video Upload</button>
+            <button class="tab" data-mode="camera" id="tab-camera">&#128249; Webcam <span class="live-badge">LIVE</span></button>
+            <button class="tab" data-mode="ipcam" id="tab-ipcam">&#128241; IP Camera <span class="live-badge">LIVE</span></button>
+        </div>
+
+        <div class="content-grid">
+            <div class="panel panel-input">
+                <div class="mode-panel active" id="mode-image">
+                    <div class="drop-zone" id="imageDropZone">
+                        <div class="drop-zone-content">
+                            <div class="drop-icon">&#128194;</div>
+                            <h3>Drop your image here</h3>
+                            <p>or click to browse &bull; JPG, PNG, WEBP</p>
+                            <input type="file" id="imageInput" accept="image/*" hidden>
+                        </div>
+                    </div>
+                    <div class="preview-container" id="imagePreview" style="display:none;">
+                        <img id="previewImg" alt="Preview">
+                        <button class="btn-clear" id="clearImage">&times; Clear</button>
+                    </div>
+                    <button class="btn-detect" id="detectImageBtn" disabled>&#128270; Detect Objects</button>
+                </div>
+
+                <div class="mode-panel" id="mode-video">
+                    <div class="drop-zone" id="videoDropZone">
+                        <div class="drop-zone-content">
+                            <div class="drop-icon">&#127910;</div>
+                            <h3>Drop your video here</h3>
+                            <p>or click to browse &bull; MP4, AVI, MOV</p>
+                            <input type="file" id="videoInput" accept="video/*" hidden>
+                        </div>
+                    </div>
+                    <div class="preview-container" id="videoPreview" style="display:none;">
+                        <video id="previewVid" controls></video>
+                        <button class="btn-clear" id="clearVideo">&times; Clear</button>
+                    </div>
+                    <button class="btn-detect" id="detectVideoBtn" disabled>&#128270; Process Video</button>
+                </div>
+
+                <div class="mode-panel" id="mode-camera">
+                    <div class="camera-container">
+                        <video id="cameraFeed" autoplay playsinline muted></video>
+                        <canvas id="cameraCanvas" style="display:none;"></canvas>
+                        <div class="camera-overlay" id="cameraOverlay">
+                            <div class="camera-start-icon">&#128247;</div>
+                            <h3>Click to start camera</h3>
+                            <p>Real-time drone detection</p>
+                        </div>
+                        <div class="camera-stats" id="cameraStats" style="display:none;">
+                            <div class="stat"><span class="stat-label">FPS</span><span class="stat-value" id="fpsValue">0</span></div>
+                            <div class="stat"><span class="stat-label">Latency</span><span class="stat-value" id="inferenceValue">0ms</span></div>
+                            <div class="stat"><span class="stat-label">Objects</span><span class="stat-value" id="objectCount">0</span></div>
+                        </div>
+                    </div>
+                    <div class="camera-controls">
+                        <button class="btn-camera-start" id="startCameraBtn">&#9654; Start Detection</button>
+                        <button class="btn-camera-stop" id="stopCameraBtn" style="display:none;">&#9632; Stop Detection</button>
+                    </div>
+                </div>
+
+                <div class="mode-panel" id="mode-ipcam">
+                    <div class="ipcam-setup">
+                        <div class="ipcam-info">
+                            <h3>&#128241; Mobile IP Camera</h3>
+                            <p>Connect your phone camera using the <strong>IP Webcam</strong> app (Android) or <strong>IPCam</strong> (iOS)</p>
+                        </div>
+                        <div class="ipcam-url-group">
+                            <label for="ipcamUrl">Camera Stream URL</label>
+                            <div class="url-input-row">
+                                <input type="text" id="ipcamUrl" placeholder="http://192.168.1.x:8080/video" spellcheck="false">
+                            </div>
+                            <p class="url-hint">Open IP Webcam app &rarr; Start Server &rarr; Copy the IP shown</p>
+                        </div>
+                    </div>
+                    <div class="camera-container" id="ipcamContainer" style="display:none;">
+                        <img id="ipcamFeed" alt="IP Camera Feed">
+                        <div class="camera-stats" id="ipcamStats">
+                            <div class="stat"><span class="stat-label">FPS</span><span class="stat-value" id="ipFpsValue">0</span></div>
+                            <div class="stat"><span class="stat-label">Latency</span><span class="stat-value" id="ipInferenceValue">0ms</span></div>
+                            <div class="stat"><span class="stat-label">Objects</span><span class="stat-value" id="ipObjectCount">0</span></div>
+                        </div>
+                    </div>
+                    <div class="camera-controls">
+                        <button class="btn-camera-start" id="connectIpCamBtn">&#128279; Connect</button>
+                        <button class="btn-camera-stop" id="disconnectIpCamBtn" style="display:none;">&#9632; Disconnect</button>
+                    </div>
+                </div>
+            </div>
+
+            <div class="panel panel-results">
+                <div class="results-header">
+                    <h2>Detection Results</h2>
+                    <div class="results-count" id="resultsCount" style="display:none;">
+                        <span id="countValue">0</span> objects detected
+                    </div>
+                </div>
+                <div class="result-display" id="resultDisplay">
+                    <div class="empty-state" id="emptyState">
+                        <div class="empty-icon">&#128065;</div>
+                        <p>Detection results will appear here</p>
+                    </div>
+                    <img id="resultImage" style="display:none;" alt="Detection result">
+                    <video id="resultVideo" style="display:none;" controls></video>
+                </div>
+                <div class="detection-list" id="detectionList"></div>
+                <div class="loading-overlay" id="loadingOverlay" style="display:none;">
+                    <div class="loader"><div class="loader-ring"></div></div>
+                    <p id="loadingText">Analyzing...</p>
+                </div>
+            </div>
+        </div>
+    </main>
+
+    <div class="toast-container" id="toastContainer"></div>
+    <script src="/static/js/app.js"></script>
+</body>
+</html>

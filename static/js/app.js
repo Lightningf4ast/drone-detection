@@ -407,9 +407,16 @@
         return new Blob(byteArrays, { type: mime });
     }
 
-    // ── IP Camera ──
+    // ── IP Camera (Client-Side Approach) ──
+    // Works on HF Spaces: browser fetches frames from phone directly,
+    // sends them to server for YOLO detection (same as webcam tab).
     connectIpCamBtn.addEventListener("click", connectIpCam);
     disconnectIpCamBtn.addEventListener("click", disconnectIpCam);
+
+    let ipCamCanvas = document.createElement("canvas");
+    let ipCamImg = new Image();
+    let ipCamMode = ""; // "client" or "server"
+    let ipPendingRequest = false;
 
     async function connectIpCam() {
         const url = ipcamUrl.value.trim();
@@ -421,41 +428,184 @@
         showToast("Connecting to IP camera...", "info");
         connectIpCamBtn.disabled = true;
 
-        try {
-            const res = await fetch("/ipcam/start", {
-                method: "POST",
-                headers: { "Content-Type": "application/json" },
-                body: JSON.stringify({ url }),
-            });
-            const data = await res.json();
-            if (data.error) throw new Error(data.error);
+        // Try client-side approach first (works on HF Spaces)
+        const shotUrl = buildShotUrl(url);
+        const clientOk = await tryClientSideConnect(shotUrl);
 
+        if (clientOk) {
+            ipCamMode = "client";
             ipcamContainer.style.display = "block";
             connectIpCamBtn.style.display = "none";
             disconnectIpCamBtn.style.display = "flex";
             ipCamPolling = true;
-            showToast("IP camera connected! Detection running...", "success");
-            pollIpCamFrames();
-        } catch (err) {
-            showToast("Connection failed: " + err.message, "error");
-        } finally {
-            connectIpCamBtn.disabled = false;
+            showToast("IP camera connected (client-side)! Detection running...", "success");
+            pollIpCamClientSide(shotUrl);
+        } else {
+            // Fall back to server-side approach (works locally)
+            try {
+                const res = await fetch("/ipcam/start", {
+                    method: "POST",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ url }),
+                });
+                const data = await res.json();
+                if (data.error) throw new Error(data.error);
+
+                ipCamMode = "server";
+                ipcamContainer.style.display = "block";
+                connectIpCamBtn.style.display = "none";
+                disconnectIpCamBtn.style.display = "flex";
+                ipCamPolling = true;
+                showToast("IP camera connected! Detection running...", "success");
+                pollIpCamServerSide();
+            } catch (err) {
+                showToast("Connection failed: " + err.message, "error");
+            }
+        }
+
+        connectIpCamBtn.disabled = false;
+    }
+
+    /**
+     * Build a /shot.jpg snapshot URL from the user's input.
+     * IP Webcam exposes /shot.jpg for single JPEG snapshots.
+     */
+    function buildShotUrl(url) {
+        try {
+            const u = new URL(url);
+            // Replace path with /shot.jpg (works for IP Webcam Android app)
+            u.pathname = "/shot.jpg";
+            return u.toString();
+        } catch {
+            // If URL parsing fails, try basic string manipulation
+            const base = url.replace(/\/video\/?$/, "").replace(/\/shot\.jpg\/?$/, "").replace(/\/$/, "");
+            return base + "/shot.jpg";
         }
     }
 
-    async function disconnectIpCam() {
-        ipCamPolling = false;
-        if (ipCamPollId) clearTimeout(ipCamPollId);
+    /**
+     * Test if the browser can directly fetch a snapshot from the phone.
+     * This works when the browser and phone are on the same network.
+     */
+    async function tryClientSideConnect(shotUrl) {
         try {
-            await fetch("/ipcam/stop", { method: "POST" });
-        } catch (e) {}
-        ipcamContainer.style.display = "none";
-        connectIpCamBtn.style.display = "flex";
-        disconnectIpCamBtn.style.display = "none";
-        showToast("IP camera disconnected", "info");
+            const controller = new AbortController();
+            const timeout = setTimeout(() => controller.abort(), 5000);
+            const res = await fetch(shotUrl, {
+                signal: controller.signal,
+                mode: "cors",
+            });
+            clearTimeout(timeout);
+            if (!res.ok) return false;
+            const blob = await res.blob();
+            return blob.size > 0 && blob.type.startsWith("image/");
+        } catch {
+            // CORS or network error — try loading via img tag as a last resort
+            return await tryImgLoad(shotUrl);
+        }
     }
 
-    async function pollIpCamFrames() {
+    /**
+     * Try loading the snapshot into an img tag (bypasses CORS for display).
+     * Then test if we can draw it to canvas (needs CORS headers for pixel access).
+     */
+    function tryImgLoad(shotUrl) {
+        return new Promise((resolve) => {
+            const testImg = new Image();
+            testImg.crossOrigin = "anonymous";
+            const timeout = setTimeout(() => {
+                testImg.onload = null;
+                testImg.onerror = null;
+                resolve(false);
+            }, 5000);
+            testImg.onload = () => {
+                clearTimeout(timeout);
+                // Test if canvas capture works
+                try {
+                    const c = document.createElement("canvas");
+                    c.width = testImg.naturalWidth;
+                    c.height = testImg.naturalHeight;
+                    c.getContext("2d").drawImage(testImg, 0, 0);
+                    c.toDataURL("image/jpeg", 0.5); // Throws if tainted
+                    resolve(true);
+                } catch {
+                    resolve(false);
+                }
+            };
+            testImg.onerror = () => {
+                clearTimeout(timeout);
+                resolve(false);
+            };
+            testImg.src = shotUrl + "?t=" + Date.now();
+        });
+    }
+
+    /**
+     * Client-side polling: fetch snapshot from phone, capture to canvas, send to server.
+     */
+    async function pollIpCamClientSide(shotUrl) {
+        if (!ipCamPolling) return;
+        if (ipPendingRequest) {
+            ipCamPollId = setTimeout(() => pollIpCamClientSide(shotUrl), 30);
+            return;
+        }
+
+        ipPendingRequest = true;
+
+        try {
+            // Fetch snapshot as blob
+            const res = await fetch(shotUrl + "?t=" + Date.now(), { mode: "cors" });
+            const blob = await res.blob();
+            const bitmap = await createImageBitmap(blob);
+
+            // Draw to canvas
+            ipCamCanvas.width = 640;
+            ipCamCanvas.height = 480;
+            const ctx = ipCamCanvas.getContext("2d");
+            ctx.drawImage(bitmap, 0, 0, 640, 480);
+            bitmap.close();
+
+            const dataUrl = ipCamCanvas.toDataURL("image/jpeg", 0.5);
+
+            // Show raw feed preview
+            ipcamFeed.src = dataUrl;
+
+            // Send to server for YOLO detection
+            const startTime = performance.now();
+            const detectRes = await fetch("/detect/frame", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ frame: dataUrl }),
+            });
+            const data = await detectRes.json();
+            const roundTrip = Math.round(performance.now() - startTime);
+
+            if (!data.error) {
+                resultImage.src = "data:image/jpeg;base64," + data.image;
+                resultImage.style.display = "block";
+                resultVideo.style.display = "none";
+                emptyState.style.display = "none";
+
+                ipFpsValue.textContent = Math.round(1000 / roundTrip);
+                ipInferenceValue.textContent = data.inference_ms + "ms";
+                ipObjectCount.textContent = data.count;
+                showDetections(data.detections);
+            }
+        } catch (err) {
+            console.error("IP cam client poll error:", err);
+        } finally {
+            ipPendingRequest = false;
+        }
+
+        if (ipCamPolling) {
+            ipCamPollId = setTimeout(() => pollIpCamClientSide(shotUrl), 50);
+        }
+    }
+
+    /**
+     * Server-side polling: server captures frames from phone, returns processed results.
+     */
+    async function pollIpCamServerSide() {
         if (!ipCamPolling) return;
 
         try {
@@ -466,26 +616,36 @@
 
             if (data.image) {
                 ipcamFeed.src = "data:image/jpeg;base64," + data.image;
-
-                // Update right panel result
                 resultImage.src = "data:image/jpeg;base64," + data.image;
                 resultImage.style.display = "block";
                 resultVideo.style.display = "none";
                 emptyState.style.display = "none";
 
-                // Stats
                 ipFpsValue.textContent = Math.round(1000 / roundTrip);
                 ipInferenceValue.textContent = data.inference_ms + "ms";
                 ipObjectCount.textContent = data.count;
-
                 showDetections(data.detections);
             }
         } catch (err) {
-            console.error("IP cam poll error:", err);
+            console.error("IP cam server poll error:", err);
         }
 
         if (ipCamPolling) {
-            ipCamPollId = setTimeout(pollIpCamFrames, 50);
+            ipCamPollId = setTimeout(pollIpCamServerSide, 50);
         }
+    }
+
+    async function disconnectIpCam() {
+        ipCamPolling = false;
+        ipPendingRequest = false;
+        if (ipCamPollId) clearTimeout(ipCamPollId);
+        if (ipCamMode === "server") {
+            try { await fetch("/ipcam/stop", { method: "POST" }); } catch (e) {}
+        }
+        ipCamMode = "";
+        ipcamContainer.style.display = "none";
+        connectIpCamBtn.style.display = "flex";
+        disconnectIpCamBtn.style.display = "none";
+        showToast("IP camera disconnected", "info");
     }
 })();
